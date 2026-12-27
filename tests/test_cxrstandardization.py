@@ -11,7 +11,7 @@ from opencxr.utils.file_io import read_file, write_file
 import numpy as np
 
 
-def test_cxrstandardization():
+def test_cxrstandardization(tmp_path):
     # read in and standardize an image
     # first get the file path relative to current location
     f_in = Path(__file__).parent / "resources" / "images" / "c0002.mha"
@@ -29,8 +29,7 @@ def test_cxrstandardization():
     )
 
     # set up an output location and write the output image there
-    f_out = Path(__file__).parent / "resources" / "tmp_test_outputs" / "c0002_norm.mha"
-    f_out = str(f_out.resolve())
+    f_out = tmp_path / "c0002_norm.mha"
     write_file(f_out, final_norm_img, new_spacing)
 
     # Next we test whether the size_changes information that was provided is correct
