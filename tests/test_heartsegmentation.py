@@ -11,7 +11,7 @@ import opencxr
 from opencxr.utils.file_io import read_file, write_file
 
 
-def test_heart_seg():
+def test_heart_seg(tmp_path):
     # Load the heart segmentation algorithm
     heartseg_algorithm = opencxr.load(opencxr.algorithms.heart_seg)
     # read in a test image
@@ -22,10 +22,7 @@ def test_heart_seg():
     # this will return the segmentation map image
     seg_map = heartseg_algorithm.run(img_np)
     # write the output from the segmentation algorithm to disk
-    f_out = (
-        Path(__file__).parent / "resources" / "tmp_test_outputs" / "c0003_heartseg.mha"
-    )
-    f_out = str(f_out.resolve())
+    f_out = tmp_path / "c0003_heartseg.mha"
     write_file(f_out, seg_map, spacing)
 
     passed = seg_map.shape == img_np.shape and not np.max(seg_map) == 0

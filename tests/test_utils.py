@@ -20,9 +20,68 @@ from opencxr.utils.rotate_flip_invert import (
 )
 from opencxr.utils import reverse_size_changes_to_img
 import numpy as np
+import pytest
 
 
-def test_file_io():
+def test_file_io_pathlike(tmp_path):
+    image = np.arange(15, dtype=np.uint16).reshape(3, 5)
+    path = tmp_path / "nested" / "test.png"
+    write_file(path, image)
+    result, _, _ = read_file(path)
+    np.testing.assert_array_equal(result, image)
+
+    # Preserve whitespace handling for existing string callers.
+    result, _, _ = read_file("  " + str(path) + "  ")
+    np.testing.assert_array_equal(result, image)
+
+
+def test_file_io_relative_path(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    image = np.arange(15, dtype=np.uint16).reshape(3, 5)
+    path = Path("test.mha")
+    write_file(path, image, [0.5, 0.75])
+    result, spacing, _ = read_file(path)
+    np.testing.assert_array_equal(result, image)
+    np.testing.assert_allclose(spacing, [0.5, 0.75])
+
+
+@pytest.mark.parametrize("extension", ["png", "mha", "mhd"])
+def test_file_io_overwrite(tmp_path, extension):
+    path = tmp_path / ("test." + extension)
+    image = np.arange(15, dtype=np.uint16).reshape(3, 5)
+    write_file(path, image)
+    before = {f.name: f.read_bytes() for f in tmp_path.iterdir()}
+
+    with pytest.raises(FileExistsError):
+        write_file(path, image + 1)
+    assert {f.name: f.read_bytes() for f in tmp_path.iterdir()} == before
+
+    write_file(path, image + 1, force_overwrite=True)
+    np.testing.assert_array_equal(read_file(path)[0], image + 1)
+
+
+def test_file_io_protects_mhd_payload(tmp_path):
+    path = tmp_path / "scan.v1.mhd"
+    image = np.arange(15, dtype=np.uint16).reshape(3, 5)
+    write_file(path, image)
+    path.unlink()
+    payload = {f.name: f.read_bytes() for f in tmp_path.iterdir()}
+    assert payload
+
+    with pytest.raises(FileExistsError):
+        write_file(path, image + 1)
+    assert {f.name: f.read_bytes() for f in tmp_path.iterdir()} == payload
+
+
+def test_file_io_rejects_ambiguous_mhd_name(tmp_path):
+    # MetaImage strips leading spaces from the data filename in the header.
+    image = np.arange(15, dtype=np.uint16).reshape(3, 5)
+    with pytest.raises(ValueError, match="MHD"):
+        write_file(tmp_path / " test.mhd", image)
+    assert not list(tmp_path.iterdir())
+
+
+def test_file_io(tmp_path):
     # read files of type dicom, png (8 and 16 bit), mha
     f_in_dcm = Path(__file__).parent / "resources" / "images" / "c0004.dcm"
     f_in_dcm = str(f_in_dcm.resolve())
@@ -71,32 +130,19 @@ def test_file_io():
         passing = False
 
     # write files of type mha, png (uint8) and png (uint16)
-    f_out = Path(__file__).parent / "resources" / "tmp_test_outputs" / "writing_mha.mha"
-    f_out = str(f_out.resolve())
+    f_out = tmp_path / "writing_mha.mha"
     write_file(f_out, img_np_mha, spacing_mha)
     if not os.path.isfile(f_out):
         print("Failed to write file at ", f_out)
         passing = False
 
-    f_out = (
-        Path(__file__).parent
-        / "resources"
-        / "tmp_test_outputs"
-        / "writing_png_8bit.png"
-    )
-    f_out = str(f_out.resolve())
+    f_out = tmp_path / "writing_png_8bit.png"
     write_file(f_out, img_np_png_8, [1.0, 1.0])
     if not os.path.isfile(f_out):
         print("Failed to write file at ", f_out)
         passing = False
 
-    f_out = (
-        Path(__file__).parent
-        / "resources"
-        / "tmp_test_outputs"
-        / "writing_png_16bit.png"
-    )
-    f_out = str(f_out.resolve())
+    f_out = tmp_path / "writing_png_16bit.png"
     write_file(f_out, img_np_png_16, [1.0, 1.0])
     if not os.path.isfile(f_out):
         print("Failed to write file at ", f_out)

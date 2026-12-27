@@ -99,4 +99,10 @@ output_cxr_loc = output_folder_cxr + '/' + input_cxr_file
 write_file(output_cxr_loc, std_img, new_spacing)
 ```
 
+Both functions accept strings and path-like objects such as `pathlib.Path`.
+By default, writing to an existing file raises `FileExistsError`. This also
+protects the separate data file of an MHD image. To intentionally replace
+an existing image, pass `force_overwrite=True` to `write_file`, `write_png`
+or `write_mhd_mha`. Avoid leading whitespace and line breaks in MHD filenames.
+
 

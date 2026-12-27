@@ -3,7 +3,11 @@
 Created on Tue Sep  3 13:58:39 2019
 """
 
+import errno
 import os
+import shutil
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import SimpleITK as sitk
 import numpy as np
@@ -23,11 +27,14 @@ def read_file(in_img_location):
     """
     Wrapper method that checks which type of image it is and
     uses the appropriate method to read it. Supports mha, mhd, png, dicom
-    :param in_img_location: The file location to be read
+    :param in_img_location: A string or path-like object identifying the file to read
     :return: img_np: The image as an np array where shape[0] is the x-dimension (width) of the image
                while shape[1] is they y-dimension (height)
     """
-    in_img_location = in_img_location.strip()
+    if isinstance(in_img_location, str):
+        in_img_location = in_img_location.strip()
+    else:
+        in_img_location = os.fsdecode(in_img_location)
     if not os.path.isfile(in_img_location):
         raise Exception("Unable to find file at {}".format(in_img_location))
     extension = os.path.splitext(in_img_location)[1]
@@ -150,24 +157,32 @@ def read_dicom(in_img_location):
     return img_np_x_y, spacing_x_y, pydicom_version
 
 
-def write_file(out_img_location, img_np_x_y, spacing_x_y=[1.0, 1.0]):
+def write_file(
+    out_img_location, img_np_x_y, spacing_x_y=[1.0, 1.0], *, force_overwrite=False
+):
     """
     Wrapper method that checks file extension and uses the appropriate method to write it
     Note writing dicom is not supported
-    :param out_img_location: The file location to write to (folders will be created if needed)
+    :param out_img_location: A string or path-like object (folders will be created if needed)
     :param img_np_x_y: The image to write in np array (x, y, width, height)
     :param spacing_x_y: The spacing of the image (if none then 1.0, 1.0 assumed)
+    :param force_overwrite: Allow replacing existing files, including MHD data files
+    :raises FileExistsError: If an output already exists and replacement is disabled
     :return:
     """
 
+    out_img_location = os.fsdecode(out_img_location)
     out_img_dir = os.path.dirname(out_img_location)
-    os.makedirs(out_img_dir, exist_ok=True)
+    if out_img_dir:
+        os.makedirs(out_img_dir, exist_ok=True)
 
     extension = os.path.splitext(out_img_location)[1]
     if extension == ".mhd" or extension == ".mha":
-        write_mhd_mha(out_img_location, img_np_x_y, spacing_x_y)
+        write_mhd_mha(
+            out_img_location, img_np_x_y, spacing_x_y, force_overwrite=force_overwrite
+        )
     elif extension == ".png":
-        write_png(out_img_location, img_np_x_y)
+        write_png(out_img_location, img_np_x_y, force_overwrite=force_overwrite)
     else:
         raise Exception(
             "Do not recognize extension {} in location {},\
@@ -184,9 +199,10 @@ def write_file(out_img_location, img_np_x_y, spacing_x_y=[1.0, 1.0]):
         )
 
 
-def write_png(out_img_location, img_np_x_y):
+def write_png(out_img_location, img_np_x_y, *, force_overwrite=False):
     """
     Write png image to disk.  Only uint16 or uint8 supported
+    :param force_overwrite: Allow replacing an existing PNG
     :param out_img_location: The file location to write to
     :param img_np_x_y: The np array of the image to write
     :return:
@@ -194,43 +210,55 @@ def write_png(out_img_location, img_np_x_y):
 
     # still using pypng for this because sitk only supports writing uchar and ushort png images
     img_np_y_x = np.transpose(img_np_x_y)
-    with open(out_img_location, "wb") as f:
-        if img_np_y_x.dtype == "uint16":
-            writer = png.Writer(
-                width=img_np_y_x.shape[1],
-                height=img_np_y_x.shape[0],
-                greyscale=True,
-                bitdepth=16,
-            )
-        elif img_np_y_x.dtype == "uint8":
-            writer = png.Writer(
-                width=img_np_y_x.shape[1],
-                height=img_np_y_x.shape[0],
-                greyscale=True,
-                bitdepth=8,
-            )
-        else:
-            raise Exception(
-                "only 8 bit and 16 bit png writing supported.\
-                            Please provide np array as uint16 or uint8. \
-                            Failed to write {}".format(
-                    out_img_location
-                )
-            )
-        img_as_list_rows = img_np_y_x.tolist()
-        writer.write(f, img_as_list_rows)
+    if img_np_y_x.dtype not in (np.uint8, np.uint16):
+        raise ValueError("Please provide a uint16 or uint8 array for PNG output.")
+    writer = png.Writer(
+        width=img_np_y_x.shape[1],
+        height=img_np_y_x.shape[0],
+        greyscale=True,
+        bitdepth=img_np_y_x.itemsize * 8,
+    )
+    with open(out_img_location, "wb" if force_overwrite else "xb") as f:
+        writer.write(f, img_np_y_x.tolist())
 
 
-def write_mhd_mha(out_img_location, img_np_x_y, spacing_x_y):
+def write_mhd_mha(out_img_location, img_np_x_y, spacing_x_y, *, force_overwrite=False):
     """
     A method which writes an mhd or mha image
     given the np version in X(axis 0), Y(axis 1) format with spacing
     :param out_img_location: The file location to write to
     :param img_np_x_y: The np array in x, y, width, height format
     :param spacing_x_y: The spacing of the image
+    :param force_overwrite: Allow replacing the image and any companion data file
     :return:
     """
     itk_out = sitk.GetImageFromArray(np.transpose(img_np_x_y))
     itk_out.SetSpacing(np.transpose(spacing_x_y))
 
-    sitk.WriteImage(itk_out, out_img_location, True)
+    destination = Path(os.fsdecode(out_img_location))
+    # MetaImage stores the companion filename in a line of unquoted text.
+    if destination.suffix.lower() == ".mhd" and (
+        destination.name[0].isspace() or len(destination.name.splitlines()) > 1
+    ):
+        raise ValueError("MHD filenames cannot start with whitespace or span lines.")
+    if force_overwrite:
+        sitk.WriteImage(itk_out, str(destination), True)
+        return
+
+    # SimpleITK writes by filename and can create a separate data file for MHD.
+    # Stage with the final basename so the header keeps the correct relative link.
+    with TemporaryDirectory(dir=destination.parent) as work_dir:
+        image = Path(work_dir) / destination.name
+        sitk.WriteImage(itk_out, str(image), True)
+        outputs = list(image.parent.iterdir())
+        for output in outputs:
+            target = destination.parent / output.name
+            if os.path.lexists(target):
+                raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(target))
+
+        # Write the data before the header. Exclusive creation also protects
+        # files created by another writer after the check above.
+        for output in sorted(outputs, key=lambda path: path == image):
+            target = destination.parent / output.name
+            with output.open("rb") as src, target.open("xb") as dst:
+                shutil.copyfileobj(src, dst)
